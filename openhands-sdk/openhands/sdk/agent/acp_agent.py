@@ -49,17 +49,16 @@ from acp.schema import (
     AgentMessageChunk,
     AgentThoughtChunk,
     AllowedOutcome,
-    ConnectMcpResponse,
     CreateElicitationResponse,
     CreateTerminalResponse,
     DeclineElicitationResponse,
-    DisconnectMcpResponse,
     ElicitationMode,
     EnvVariable,
     HttpHeader,
     HttpMcpServer,
     ImageContentBlock,
     KillTerminalResponse,
+    McpResultResponse,
     McpServerStdio,
     NewSessionRequest,
     NewSessionResponse,
@@ -1884,14 +1883,14 @@ class _OpenHandsACPBridge:
         self,
         server_id: str,
         **kwargs: Any,  # noqa: ARG002
-    ) -> ConnectMcpResponse:
+    ) -> McpResultResponse:
         raise NotImplementedError("ACP server manages its own MCP connections")
 
     async def disconnect_mcp(
         self,
         connection_id: str,
         **kwargs: Any,  # noqa: ARG002
-    ) -> DisconnectMcpResponse:
+    ) -> McpResultResponse:
         raise NotImplementedError("ACP server manages its own MCP connections")
 
     async def mcp_message(
