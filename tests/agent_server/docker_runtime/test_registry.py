@@ -652,6 +652,132 @@ def test_container_command_is_hardened_and_mounts_only_its_state(tmp_path, monke
     assert env["OH_SECRET_KEY"] != "outer-key"
 
 
+def test_container_uses_configured_egress_network_and_proxy(tmp_path, monkeypatch):
+    runtime = registry(
+        tmp_path,
+        monkeypatch,
+        conversation_container_network="oh-sandbox-egress",
+        conversation_container_proxy="http://egress-proxy:3128",
+    )
+    _, command, env = _build_container(runtime, monkeypatch, uuid4())
+
+    assert [
+        "--network",
+        "oh-sandbox-egress",
+    ] == command[command.index("--network") : command.index("--network") + 2]
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
+        assert env[name] == "http://egress-proxy:3128"
+        assert ["-e", name] == command[
+            command.index(name) - 1 : command.index(name) + 1
+        ]
+    for name in ("NO_PROXY", "no_proxy"):
+        assert env[name] == "localhost,127.0.0.1,::1"
+        assert ["-e", name] == command[
+            command.index(name) - 1 : command.index(name) + 1
+        ]
+
+
+def test_container_defaults_to_docker_bridge_without_proxy(tmp_path, monkeypatch):
+    runtime = registry(tmp_path, monkeypatch)
+    _, command, env = _build_container(runtime, monkeypatch, uuid4())
+
+    assert "--network" not in command
+    assert "HTTP_PROXY" not in env
+    assert "HTTPS_PROXY" not in env
+
+
+def test_isolated_container_publishes_its_api_through_an_ingress_sidecar(
+    tmp_path, monkeypatch
+):
+    runtime = registry(
+        tmp_path,
+        monkeypatch,
+        conversation_container_network="oh-sandbox-egress",
+        conversation_container_proxy="http://egress-proxy:3128",
+    )
+    conversation_id = uuid4()
+    if runtime.provisioning.load_optional(conversation_id) is None:
+        runtime.provisioning.create(conversation_id)
+    run_calls = []
+    execute_calls = []
+
+    def run(command, **kwargs):
+        run_calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="runtime-id\n", stderr="")
+
+    def execute(command):
+        execute_calls.append(command)
+        if command[:2] == ["docker", "port"]:
+            return subprocess.CompletedProcess(
+                command, 0, stdout="127.0.0.1:32123\n", stderr=""
+            )
+        return subprocess.CompletedProcess(command, 0, stdout="true\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr(
+        "openhands.agent_server.docker_runtime.registry.execute_command", execute
+    )
+    monkeypatch.setattr(runtime, "_wait_until_ready", lambda container: None)
+
+    result = runtime._build_container(conversation_id)
+
+    conversation_command, sidecar_command = run_calls
+    container_name = conversation_command[conversation_command.index("--name") + 1]
+    assert "-p" not in conversation_command
+    assert ["--network", "oh-sandbox-egress"] == conversation_command[
+        conversation_command.index("--network") : conversation_command.index(
+            "--network"
+        )
+        + 2
+    ]
+    assert ["-p", "127.0.0.1::8000"] == sidecar_command[
+        sidecar_command.index("-p") : sidecar_command.index("-p") + 2
+    ]
+    assert sidecar_command[-2:] == [
+        "TCP-LISTEN:8000,fork,reuseaddr",
+        f"TCP:{container_name}:8000",
+    ]
+    assert [
+        "docker",
+        "network",
+        "connect",
+        "oh-sandbox-egress",
+        "runtime-id",
+    ] in execute_calls
+    assert result.ingress_container_id == "runtime-id"
+
+
+def test_stop_stops_the_conversation_and_its_ingress_sidecar(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "openhands.agent_server.docker_runtime.registry.execute_command",
+        lambda command: (
+            calls.append(command)
+            or subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        ),
+    )
+    runtime = ConversationContainer(
+        host="http://127.0.0.1:32123",
+        api_key="key",
+        container_id="conversation-id",
+        ingress_container_id="ingress-id",
+    )
+
+    runtime.stop()
+
+    assert calls == [
+        ["docker", "stop", "ingress-id"],
+        ["docker", "stop", "conversation-id"],
+    ]
+
+
 def test_container_gets_the_hosts_experimental_feature_switches(tmp_path, monkeypatch):
     runtime = registry(tmp_path, monkeypatch)
 

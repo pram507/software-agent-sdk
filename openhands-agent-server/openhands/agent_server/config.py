@@ -433,6 +433,33 @@ class Config(BaseModel):
     conversation_container_memory: str | None = "4g"
     conversation_container_cpus: float | None = Field(default=2.0, gt=0)
     conversation_container_pids_limit: int | None = Field(default=512, gt=0)
+    conversation_container_network: str | None = Field(
+        default=None,
+        description=(
+            "Docker network for conversation containers. When set, `docker run` "
+            "uses `--network <name>`. Use an internal network whose only "
+            "reachable host is an egress proxy; unset keeps Docker's default "
+            "bridge (full egress)."
+        ),
+    )
+    conversation_container_proxy: str | None = Field(
+        default=None,
+        description=(
+            "HTTP proxy URL exported to conversation containers as HTTP_PROXY, "
+            "HTTPS_PROXY, ALL_PROXY, and their lowercase variants. Pair it with "
+            "an internal `conversation_container_network` so egress is forced "
+            "through the proxy. Unset leaves proxy variables untouched."
+        ),
+    )
+    conversation_container_ingress_image: str = Field(
+        default="alpine/socat:latest",
+        description=(
+            "Sidecar image used to publish a conversation's API port when "
+            "`conversation_container_network` is set. Docker cannot publish "
+            "ports on an internal network, so this trusted TCP forwarder bridges "
+            "the loopback host port to the isolated conversation container."
+        ),
+    )
     conversation_container_startup_timeout: float = Field(default=120, gt=0)
     conversation_storage_disk_budget: float | None = Field(
         default=None,
@@ -539,6 +566,37 @@ class Config(BaseModel):
         # An empty key (e.g. ``OH_SESSION_API_KEYS_0=``) is never a real
         # credential; keeping it would make an empty string authenticate.
         return [key for key in value if key]
+
+    @field_validator("conversation_container_network")
+    @classmethod
+    def _reject_bypass_networks(cls, value: str | None) -> str | None:
+        """Refuse Docker networks that bypass the sandbox boundary."""
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        if value in {"host", "none"} or value.startswith("container:"):
+            raise ValueError(
+                "conversation_container_network must be an isolated bridge "
+                "network, not host/none/container:*"
+            )
+        return value
+
+    @field_validator("conversation_container_proxy")
+    @classmethod
+    def _validate_proxy_url(cls, value: str | None) -> str | None:
+        """Accept only an explicit HTTP(S) proxy URL."""
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        if not value.startswith(("http://", "https://")):
+            raise ValueError(
+                "conversation_container_proxy must start with http:// or https://"
+            )
+        return value
 
     @field_validator("secret_key")
     @classmethod

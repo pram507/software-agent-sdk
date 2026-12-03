@@ -59,6 +59,27 @@ def test_conversation_idle_ttl_defaults_to_twenty_minutes():
     assert Config().conversation_idle_ttl_seconds == 1200.0
 
 
+@pytest.mark.parametrize("network", ["host", "none", "container:other"])
+def test_conversation_container_network_rejects_bypass_networks(network):
+    with pytest.raises(ValidationError):
+        Config(conversation_container_network=network)
+
+
+def test_conversation_container_proxy_requires_http_scheme():
+    with pytest.raises(ValidationError):
+        Config(conversation_container_proxy="socks5://egress-proxy:1080")
+
+
+def test_conversation_container_egress_config_accepts_bridge_and_proxy():
+    config = Config(
+        conversation_container_network="oh-sandbox-egress",
+        conversation_container_proxy="http://egress-proxy:3128",
+    )
+
+    assert config.conversation_container_network == "oh-sandbox-egress"
+    assert config.conversation_container_proxy == "http://egress-proxy:3128"
+
+
 def test_conversation_idle_ttl_can_be_disabled_and_overridden(monkeypatch, tmp_path):
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps({"conversation_idle_ttl_seconds": None}))

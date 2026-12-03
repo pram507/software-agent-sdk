@@ -51,6 +51,21 @@ _PERSISTENCE_DIR: Final[str] = "/var/openhands/.openhands"
 _WORKSPACE_DIR: Final[str] = "/workspace"
 _OWNER_LABEL: Final[str] = "ai.openhands.runtime-owner"
 
+# Proxy variables written into the conversation container when
+# ``conversation_container_proxy`` is configured. The host's own proxy
+# environment is never forwarded, so enabling a sandbox proxy cannot redirect
+# the agent-server's own outbound requests.
+_SANDBOX_PROXY_ENV_VARS: Final[tuple[str, ...]] = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+_SANDBOX_NO_PROXY_ENV_VARS: Final[tuple[str, ...]] = ("NO_PROXY", "no_proxy")
+_SANDBOX_NO_PROXY: Final[str] = "localhost,127.0.0.1,::1"
+
 # Environment variables read by openhands.sdk.observability (Laminar / OTEL
 # tracing). Only those actually set on the host are forwarded into the
 # conversation container, so an unconfigured host injects nothing.
@@ -88,13 +103,17 @@ class ConversationContainer:
     host: str
     api_key: str
     container_id: str
+    ingress_container_id: str | None = None
 
     def stop(self) -> None:
-        result = execute_command(["docker", "stop", self.container_id])
-        if result.returncode != 0 and "No such container" not in result.stderr:
-            raise RuntimeError(
-                f"Failed to stop conversation container: {result.stderr}"
-            )
+        for container_id in (self.ingress_container_id, self.container_id):
+            if container_id is None:
+                continue
+            result = execute_command(["docker", "stop", container_id])
+            if result.returncode != 0 and "No such container" not in result.stderr:
+                raise RuntimeError(
+                    f"Failed to stop conversation container: {result.stderr}"
+                )
 
     def is_running(self) -> bool:
         result = execute_command(
@@ -685,6 +704,16 @@ class DockerConversationRegistry(ConversationRegistry):
             else:
                 env.pop(name, None)
 
+        # Force conversation egress through the configured proxy. The proxy
+        # variables are generated here rather than copied from the host so
+        # the agent-server's own traffic is unaffected.
+        proxy = self.config.conversation_container_proxy
+        if proxy:
+            for name in _SANDBOX_PROXY_ENV_VARS:
+                env[name] = proxy
+            for name in _SANDBOX_NO_PROXY_ENV_VARS:
+                env[name] = _SANDBOX_NO_PROXY
+
         flags: list[str] = []
         forwarded_env_names: list[str] = [
             "HOME",
@@ -702,6 +731,10 @@ class DockerConversationRegistry(ConversationRegistry):
         forwarded_env_names.extend(
             name for name in _OBSERVABILITY_ENV_VARS if name in env
         )
+        if proxy:
+            forwarded_env_names.extend(
+                (*_SANDBOX_PROXY_ENV_VARS, *_SANDBOX_NO_PROXY_ENV_VARS)
+            )
         for name in forwarded_env_names:
             if name in env:
                 flags.extend(("-e", name))
@@ -735,7 +768,17 @@ class DockerConversationRegistry(ConversationRegistry):
             flags.extend(
                 ("--pids-limit", str(self.config.conversation_container_pids_limit))
             )
+        if self.config.conversation_container_network:
+            flags.extend(("--network", self.config.conversation_container_network))
 
+        container_name = f"agent-server-conversation-{uuid4()}"
+        # Docker refuses to publish ports on an internal network, so an
+        # isolated conversation is reached through a trusted sidecar.
+        publish = (
+            []
+            if self.config.conversation_container_network
+            else ["-p", "127.0.0.1::8000"]
+        )
         command = [
             "docker",
             "run",
@@ -755,9 +798,8 @@ class DockerConversationRegistry(ConversationRegistry):
             "--label",
             f"{_OWNER_LABEL}={self.owner}",
             "--name",
-            f"agent-server-conversation-{uuid4()}",
-            "-p",
-            "127.0.0.1::8000",
+            container_name,
+            *publish,
             *flags,
             self.config.conversation_image,
             "--host",
@@ -772,8 +814,12 @@ class DockerConversationRegistry(ConversationRegistry):
             raise RuntimeError(result.stderr.strip() or "docker run failed")
 
         container_id = result.stdout.strip()
+        ingress_id: str | None = None
         try:
-            binding = execute_command(["docker", "port", container_id, "8000/tcp"])
+            if self.config.conversation_container_network:
+                ingress_id = self._start_ingress_sidecar(container_name)
+            target_id = ingress_id or container_id
+            binding = execute_command(["docker", "port", target_id, "8000/tcp"])
             address, port = binding.stdout.strip().rsplit(":", 1)
             if binding.returncode != 0 or address != "127.0.0.1":
                 raise RuntimeError("Docker did not create a loopback port binding")
@@ -781,12 +827,63 @@ class DockerConversationRegistry(ConversationRegistry):
                 host=f"http://127.0.0.1:{int(port)}",
                 api_key=identity.api_key.get_secret_value(),
                 container_id=container_id,
+                ingress_container_id=ingress_id,
             )
             self._wait_until_ready(container)
             return container
         except BaseException:
-            execute_command(["docker", "stop", container_id])
+            for runtime_id in (ingress_id, container_id):
+                if runtime_id:
+                    execute_command(["docker", "stop", runtime_id])
             raise
+
+    def _start_ingress_sidecar(self, target_container: str) -> str:
+        """Publish an isolated conversation's API port through a TCP sidecar."""
+        network = self.config.conversation_container_network
+        assert network is not None
+        name = f"agent-server-ingress-{uuid4()}"
+        command = [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--memory",
+            "256m",
+            "--cpus",
+            "0.5",
+            "--pids-limit",
+            "64",
+            "--label",
+            f"{_OWNER_LABEL}={self.owner}",
+            "--name",
+            name,
+            "-p",
+            "127.0.0.1::8000",
+            self.config.conversation_container_ingress_image,
+            "TCP-LISTEN:8000,fork,reuseaddr",
+            f"TCP:{target_container}:8000",
+        ]
+        result = subprocess.run(
+            command, env=sanitized_env(), capture_output=True, text=True, check=False
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "ingress sidecar failed")
+        sidecar_id = result.stdout.strip()
+        connected = execute_command(
+            ["docker", "network", "connect", network, sidecar_id]
+        )
+        if connected.returncode != 0:
+            execute_command(["docker", "stop", sidecar_id])
+            raise RuntimeError(
+                connected.stderr.strip() or "docker network connect failed"
+            )
+        return sidecar_id
 
     def _wait_until_ready(self, container: ConversationContainer) -> None:
         deadline = time.monotonic() + self.config.conversation_container_startup_timeout
