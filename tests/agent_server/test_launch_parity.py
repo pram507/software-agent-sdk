@@ -24,9 +24,9 @@ from openhands.agent_server.persistence import (
     PersistedSettings,
     ServerStores,
 )
-from openhands.sdk import LLM
+from openhands.sdk import LLM, Agent
 from openhands.sdk.conversation.request import StartConversationRequest
-from openhands.sdk.launch import finalize, preview_launch, resolve
+from openhands.sdk.launch import ResolvedLaunch, finalize, preview_launch, resolve
 from openhands.sdk.mcp.config import MCPServer
 from openhands.sdk.profiles import OpenHandsAgentProfile
 from openhands.sdk.profiles.agent_profile import ProfileVerificationSettings
@@ -318,6 +318,56 @@ def test_the_global_critic_key_reaches_profile_launches_but_no_response(
     assert critic_key(in_container) == "sk-critic"
     assert "sk-critic" not in str(payload)
     assert "sk-critic" not in str(preview)
+
+
+def test_container_payload_rewrites_loopback_llm_and_mcp_urls():
+    mcp = {"remote": MCPServer(url="http://127.0.0.1:9000/sse", transport="sse")}
+    agent = Agent(
+        llm=LLM(
+            model="gpt-4o",
+            usage_id="test",
+            base_url="http://localhost:4000/v1",
+        ),
+        tools=[],
+        mcp_config=mcp,
+    )
+    request = StartConversationRequest(
+        agent=agent, workspace=LocalWorkspace(working_dir="/workspace")
+    )
+
+    payload = forward_to_runtime(
+        request, agent, {}, Cipher("container-key"), load_memory=False
+    )
+
+    assert payload["agent"]["llm"]["base_url"] == (
+        "http://host.docker.internal:4000/v1"
+    )
+    assert payload["agent"]["mcp_config"]["remote"]["url"] == (
+        "http://host.docker.internal:9000/sse"
+    )
+
+    settings = OpenHandsAgentSettings(
+        llm=LLM(
+            model="gpt-4o",
+            usage_id="test",
+            base_url="http://127.0.0.1:4000",
+        ),
+        mcp_config=mcp,
+    )
+    payload = forward_to_runtime(
+        request,
+        ResolvedLaunch(settings=settings),
+        {},
+        Cipher("container-key"),
+        load_memory=False,
+    )
+
+    assert payload["agent_settings"]["llm"]["base_url"] == (
+        "http://host.docker.internal:4000"
+    )
+    assert payload["agent_settings"]["mcp_config"]["remote"]["url"] == (
+        "http://host.docker.internal:9000/sse"
+    )
 
 
 def test_inline_stored_and_agent_settings_sources_launch_the_same_agent(

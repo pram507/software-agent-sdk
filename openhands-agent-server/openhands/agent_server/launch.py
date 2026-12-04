@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 from pydantic import TypeAdapter
 
@@ -230,6 +231,61 @@ def is_codex_source(source: LaunchSource) -> bool:
     return isinstance(source, ACPAgent) and source.acp_server == "codex"
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_CONTAINER_HOST = "host.docker.internal"
+
+
+def _container_url(value: str | None) -> str | None:
+    """Point a host-loopback URL at the Docker host gateway.
+
+    Conversation containers have no route to the host's loopback. A URL such
+    as ``http://localhost:4000`` must become ``http://host.docker.internal:4000``
+    before it is forwarded to the container.
+    """
+    if not value:
+        return value
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return value
+    if parsed.hostname not in _LOOPBACK_HOSTS:
+        return value
+    host = _CONTAINER_HOST
+    if parsed.port is not None:
+        host = f"{host}:{parsed.port}"
+    userinfo = ""
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo = f"{userinfo}:{parsed.password}"
+        userinfo = f"{userinfo}@"
+    return urlunparse(parsed._replace(netloc=f"{userinfo}{host}"))
+
+
+def _container_agent_model(model: Any) -> Any:
+    """Rewrite loopback LLM/MCP endpoints for a conversation container."""
+    updates: dict[str, Any] = {}
+
+    llm = getattr(model, "llm", None)
+    if llm is not None and hasattr(llm, "base_url"):
+        base_url = _container_url(llm.base_url)
+        if base_url != llm.base_url:
+            updates["llm"] = llm.model_copy(update={"base_url": base_url})
+
+    mcp_config = getattr(model, "mcp_config", None)
+    if isinstance(mcp_config, dict):
+        rewritten = {}
+        for name, server in mcp_config.items():
+            url = getattr(server, "url", None)
+            new_url = _container_url(url)
+            if new_url != url:
+                rewritten[name] = server.model_copy(update={"url": new_url})
+        if rewritten:
+            updates["mcp_config"] = {**mcp_config, **rewritten}
+
+    return model.model_copy(update=updates) if updates else model
+
+
 def forward_to_runtime(
     request: StartConversationRequest,
     source: LaunchSource | None,
@@ -258,6 +314,7 @@ def forward_to_runtime(
     if source is None:
         return payload
     model = source.settings if isinstance(source, ResolvedLaunch) else source
+    model = _container_agent_model(model)
     field = "agent_settings" if isinstance(source, ResolvedLaunch) else "agent"
     payload[field] = model.model_copy(
         update=_forwarded_context(model.agent_context, load_memory=load_memory)
