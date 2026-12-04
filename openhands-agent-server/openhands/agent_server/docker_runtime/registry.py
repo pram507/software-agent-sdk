@@ -704,6 +704,14 @@ class DockerConversationRegistry(ConversationRegistry):
             else:
                 env.pop(name, None)
 
+        # The host's loopback collector is not reachable from an isolated
+        # conversation. Point the container at the collector's sandbox-network
+        # address when configured, without changing the host's own exporter.
+        otel_endpoint = self.config.conversation_container_otel_endpoint
+        if otel_endpoint:
+            env["OTEL_EXPORTER_OTLP_ENDPOINT"] = otel_endpoint
+            env.pop("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", None)
+
         # Force conversation egress through the configured proxy. The proxy
         # variables are generated here rather than copied from the host so
         # the agent-server's own traffic is unaffected.

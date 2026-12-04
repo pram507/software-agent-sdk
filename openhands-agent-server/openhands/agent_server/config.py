@@ -451,6 +451,16 @@ class Config(BaseModel):
             "through the proxy. Unset leaves proxy variables untouched."
         ),
     )
+    conversation_container_otel_endpoint: str | None = Field(
+        default=None,
+        description=(
+            "OTLP endpoint exported to conversation containers as "
+            "OTEL_EXPORTER_OTLP_ENDPOINT. Use an endpoint reachable on the "
+            "sandbox network (for example `http://otel-collector:4317`) when the "
+            "host's loopback collector is not reachable from the container. "
+            "Unset forwards the host's OTLP environment unchanged."
+        ),
+    )
     conversation_container_ingress_image: str = Field(
         default="alpine/socat:latest",
         description=(

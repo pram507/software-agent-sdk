@@ -693,6 +693,25 @@ def test_container_defaults_to_docker_bridge_without_proxy(tmp_path, monkeypatch
     assert "HTTPS_PROXY" not in env
 
 
+def test_isolated_container_can_target_the_sandbox_otel_collector(
+    tmp_path, monkeypatch
+):
+    runtime = registry(
+        tmp_path,
+        monkeypatch,
+        conversation_container_otel_endpoint="http://otel-collector:4317",
+    )
+    _, command, env = _build_container(runtime, monkeypatch, uuid4())
+
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://otel-collector:4317"
+    assert ["-e", "OTEL_EXPORTER_OTLP_ENDPOINT"] == command[
+        command.index("OTEL_EXPORTER_OTLP_ENDPOINT") - 1 : command.index(
+            "OTEL_EXPORTER_OTLP_ENDPOINT"
+        )
+        + 1
+    ]
+
+
 def test_isolated_container_publishes_its_api_through_an_ingress_sidecar(
     tmp_path, monkeypatch
 ):
