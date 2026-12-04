@@ -64,7 +64,7 @@ _SANDBOX_PROXY_ENV_VARS: Final[tuple[str, ...]] = (
     "all_proxy",
 )
 _SANDBOX_NO_PROXY_ENV_VARS: Final[tuple[str, ...]] = ("NO_PROXY", "no_proxy")
-_SANDBOX_NO_PROXY: Final[str] = "localhost,127.0.0.1,::1"
+_SANDBOX_NO_PROXY: Final[str] = "localhost,127.0.0.1,::1,otel-collector"
 
 # Environment variables read by openhands.sdk.observability (Laminar / OTEL
 # tracing). Only those actually set on the host are forwarded into the

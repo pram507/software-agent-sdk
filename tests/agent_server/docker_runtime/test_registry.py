@@ -678,7 +678,7 @@ def test_container_uses_configured_egress_network_and_proxy(tmp_path, monkeypatc
             command.index(name) - 1 : command.index(name) + 1
         ]
     for name in ("NO_PROXY", "no_proxy"):
-        assert env[name] == "localhost,127.0.0.1,::1"
+        assert env[name] == "localhost,127.0.0.1,::1,otel-collector"
         assert ["-e", name] == command[
             command.index(name) - 1 : command.index(name) + 1
         ]
